@@ -1,11 +1,36 @@
-import { NextResponse } from 'next/server'
+import { NextRequest, NextResponse } from 'next/server'
 
 // Edge runtime: always dynamic by nature — no `force-dynamic` needed
 export const runtime = 'edge'
 
-const START_TIME = Date.now()
+const VERSION = '2.3.0'
 
-export async function GET() {
+/**
+ * C-01 — constant-time string comparison for the edge runtime, where
+ * node:crypto's timingSafeEqual is unavailable (only Web Crypto exists
+ * there). XOR-accumulates over the UTF-8 bytes of both inputs; the length
+ * mismatch is folded into the same accumulator so response timing does not
+ * leak where (or whether) the two secrets diverge.
+ */
+function timingSafeEqualStr(a: string, b: string): boolean {
+  const aBytes = new TextEncoder().encode(a)
+  const bBytes = new TextEncoder().encode(b)
+  const len = Math.max(aBytes.length, bBytes.length)
+  let diff = aBytes.length ^ bBytes.length
+  for (let i = 0; i < len; i++) {
+    diff |= (aBytes[i] ?? 0) ^ (bBytes[i] ?? 0)
+  }
+  return diff === 0
+}
+
+/** C-01 — the detailed/protected health view is internal-only. */
+function isInternalRequest(req: NextRequest): boolean {
+  const supplied = req.headers.get('x-internal-secret')
+  const expected = process.env.INTERNAL_API_SECRET
+  return !!(supplied && expected && timingSafeEqualStr(supplied, expected))
+}
+
+export async function GET(req: NextRequest) {
   const platform = process.env.DEPLOYMENT_PLATFORM || 'unknown'
   const region   = process.env.VERCEL_REGION || process.env.CF_PAGES_BRANCH || 'unknown'
 
@@ -32,8 +57,6 @@ export async function GET() {
   } catch {
     dbStatus = 'timeout'
   }
-
-  const uptimeSeconds = Math.floor((Date.now() - START_TIME) / 1000)
 
   // C.2.1 — signal-worker (Python CV) health check (carries 25% image-detection weight)
   let workerStatus: 'ok' | 'offline' | 'unconfigured' = 'unconfigured'
@@ -108,27 +131,52 @@ export async function GET() {
   const hfStatus: 'configured' | 'unconfigured' =
     (process.env.HUGGINGFACE_API_TOKEN || process.env.HF_TOKEN) ? 'configured' : 'unconfigured'
 
-  return NextResponse.json({
-    status: 'ok',
-    platform,
-    region,
-    uptime: uptimeSeconds,
+  // C-01 — an actually-degraded component now fails the endpoint with 503
+  // instead of the previous always-200 `status: ok`. 'unconfigured' is not a
+  // runtime failure (the optional workers simply have no URL set), so it
+  // does not fail the endpoint; 'offline' / 'api-mismatch' / db problems do.
+  const degraded =
+    dbStatus !== 'ok' ||
+    workerStatus === 'offline' ||
+    gpuWorkerStatus === 'api-mismatch' ||
+    gpuWorkerStatus === 'offline'
+  const status: 'ok' | 'degraded' = degraded ? 'degraded' : 'ok'
+
+  // B-03 — commit SHA so a deployed instance can be tied to a repo revision.
+  // Requires the VERCEL_GIT_COMMIT_SHA system env var to be exposed
+  // (Vercel Dashboard → Settings → Environment Variables → System).
+  const commit = process.env.VERCEL_GIT_COMMIT_SHA || null
+
+  // C-01 — public payload is intentionally minimal. Internal diagnostics
+  // (platform, region, vendor key presence, mismatch detail strings) are
+  // only included for callers presenting the internal service secret.
+  const body: Record<string, unknown> = {
+    status,
     db: dbStatus,
     signal_worker: workerStatus,
     // IMG-WORKER-1 — ZeroGPU Space status alongside signal_worker above
     gpu_worker: gpuWorkerStatus,
-    gpu_worker_detail: gpuWorkerDetail,
-    // MODULE 5 — per-vendor fallback visibility, alongside signal_worker above
+    // MODULE 5 — per-vendor fallback visibility (key presence only)
     gemini: geminiStatus,
     nvidia_nim: nvidiaNimStatus,
     huggingface: hfStatus,
+    version: VERSION,
+    commit,
     timestamp: new Date().toISOString(),
-    version: '2.3.0',
-  }, {
-    status: 200,
+  }
+
+  if (isInternalRequest(req)) {
+    body.internal = {
+      platform,
+      region,
+      gpu_worker_detail: gpuWorkerDetail,
+    }
+  }
+
+  return NextResponse.json(body, {
+    status: degraded ? 503 : 200,
     headers: {
       'Cache-Control': 'no-store',
-      'X-Health-Platform': platform,
     }
   })
 }
