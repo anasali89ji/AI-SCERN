@@ -1,4 +1,5 @@
-import { NextResponse } from 'next/server'
+import { NextRequest, NextResponse } from 'next/server'
+import { requireAdminApi } from '@/lib/auth/require-admin-api'
 
 export const dynamic = 'force-dynamic'
 
@@ -40,7 +41,11 @@ async function checkWorker(url: string): Promise<{ ok: boolean; status?: any; er
   }
 }
 
-export async function GET() {
+export async function GET(req: NextRequest) {
+  // A-01 — was fully public: exposed D1 dataset stats and worker topology.
+  const guard = await requireAdminApi(req)
+  if (!guard.ok) return guard.response!
+
   const token = process.env.CLOUDFLARE_API_TOKEN ?? ''
 
   // Get D1 stats
@@ -89,7 +94,11 @@ export async function GET() {
 }
 
 // Manual trigger: POST /api/pipeline-stats?action=push
-export async function POST(req: Request) {
+export async function POST(req: NextRequest) {
+  // A-01 — was fully public: anyone could trigger the HF dataset push worker.
+  const guard = await requireAdminApi(req)
+  if (!guard.ok) return guard.response!
+
   const { searchParams } = new URL(req.url)
   const action = searchParams.get('action')
 

@@ -1,12 +1,17 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { getSupabaseAdmin } from '@/lib/supabase/admin'
+import { requireAdminApi } from '@/lib/auth/require-admin-api'
 
 export const dynamic = 'force-dynamic'
 
 const EDGE_FN_URL = `${process.env.NEXT_PUBLIC_SUPABASE_URL}/functions/v1/pipeline-worker`
 const ANON_KEY    = process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY ?? ''
 
-export async function GET() {
+export async function GET(req: NextRequest) {
+  // A-01 — was fully public: leaked job rows, verdicts and feedback.
+  const guard = await requireAdminApi(req)
+  if (!guard.ok) return guard.response!
+
   const [jobs, items, scans] = await Promise.all([
     getSupabaseAdmin().from('pipeline_jobs').select('*').order('created_at', { ascending: false }).limit(20),
     getSupabaseAdmin().from('dataset_items').select('*', { count: 'exact', head: true }),
@@ -30,6 +35,10 @@ export async function GET() {
 }
 
 export async function POST(req: NextRequest) {
+  // A-01 — was fully public: anyone could enqueue jobs and trigger the worker.
+  const guard = await requireAdminApi(req)
+  if (!guard.ok) return guard.response!
+
   const body = await req.json().catch(() => ({}))
   const { action, job_type } = body
 
@@ -59,8 +68,8 @@ export async function POST(req: NextRequest) {
       const result = await res.json()
       return NextResponse.json({ success: true, data: result })
     } catch (err) {
-      return NextResponse.json({ 
-        success: false, 
+      return NextResponse.json({
+        success: false,
         error: err instanceof Error ? err.message : 'Failed to trigger pipeline'
       }, { status: 500 })
     }

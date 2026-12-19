@@ -6,7 +6,7 @@ export const maxDuration = 300
  * No worker/terminal needed — runs server-side from Next.js
  */
 import { NextRequest, NextResponse } from 'next/server'
-import { auth } from '@clerk/nextjs/server'
+import { requireAdminApi } from '@/lib/auth/require-admin-api'
 
 export const dynamic    = 'force-dynamic'
 
@@ -30,7 +30,12 @@ async function d1(sql: string, params: any[] = []) {
 }
 
 // GET — check status
-export async function GET() {
+export async function GET(req: NextRequest) {
+  // A-01 — GET previously had no auth at all: exposed pending dataset counts,
+  // pipeline state and the HF repo name. Admin/service only now.
+  const guard = await requireAdminApi(req)
+  if (!guard.ok) return guard.response!
+
   try {
     if (!CF_ACCOUNT || !D1_DB || !CF_TOKEN) {
       return NextResponse.json({
@@ -59,8 +64,12 @@ export async function GET() {
 
 // POST — trigger push
 export async function POST(req: NextRequest) {
-  const { userId } = await auth()
-  if (!userId) return NextResponse.json({ error: 'Unauthorized' }, { status: 401 })
+  // A-01 — previously any signed-in user could trigger a dataset push to the
+  // public HuggingFace repo. Now admin/service only (requireAdminApi covers
+  // both the X-Internal-Secret service path and the ADMIN/OWNER session path,
+  // so the old per-user `auth()` check is subsumed by it).
+  const guard = await requireAdminApi(req)
+  if (!guard.ok) return guard.response!
   if (!HF_TOKEN) return NextResponse.json({ error: 'Set HUGGINGFACE_API_TOKEN in Vercel env vars' }, { status: 400 })
   if (!CF_ACCOUNT || !D1_DB || !CF_TOKEN) return NextResponse.json({ error: 'Set CLOUDFLARE_ACCOUNT_ID, CLOUDFLARE_D1_DATABASE_ID, CLOUDFLARE_API_TOKEN in Vercel env vars' }, { status: 400 })
 
