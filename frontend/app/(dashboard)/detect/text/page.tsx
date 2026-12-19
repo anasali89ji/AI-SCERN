@@ -166,7 +166,7 @@ function ResultDetails({
             }, [])}
           </div>
           <div className="flex items-center gap-3 flex-wrap">
-            {[['bg-accent/10 text-accent','< 40% AI'],['bg-yellow-900/20 text-silver-700','40–59%'],['bg-warning/20 text-warning','60–79%'],['bg-error/30 text-error','≥ 80%']].map(([cls, label]) => (
+            {['bg-accent/10 text-accent','< 40% AI'],['bg-yellow-900/20 text-silver-700','40–59%'],['bg-warning/20 text-warning','60–79%'],['bg-error/30 text-error','≥ 80%'].map(([cls, label]) => (
               <span key={label} className={`text-xs px-2 py-0.5 rounded ${cls}`}>{label}</span>
             ))}
           </div>
@@ -278,12 +278,27 @@ function TextDetectionPage() {
     }
     setLoading(true); setError(null); setResult(null); setGraphContext(null)
     try {
+      // B-08 — cap the request at 70 s. The server route budget is 60 s
+      // (maxDuration, matched in vercel.json), so 70 s adds headroom for
+      // network + serialization; without this the request could hang for
+      // the browser's own (much longer) timeout.
       const res = await fetch('/api/detect/text', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ text: text.trim() }),
+        signal: AbortSignal.timeout(70_000),
       })
-      const data = await res.json()
-      if (!data.success) throw new Error(toUserError(data.error?.code, data.error?.message))
+
+      // B-08 — gateways/proxies return HTML error pages (502/504) that made
+      // res.json() throw a bare SyntaxError. Parse defensively instead.
+      let data: any
+      try {
+        data = await res.json()
+      } catch {
+        throw new Error(toUserError(undefined, `The service returned an unreadable response (HTTP ${res.status}). Please try again.`))
+      }
+      if (!res.ok || !data.success) {
+        throw new Error(toUserError(data.error?.code, data.error?.message ?? `The service returned HTTP ${res.status}. Please try again.`))
+      }
       setResult(data.result); setShowMobileResult(true)
       setScanId(data.scan_id ?? null)
       setSealNumber(data.sealNumber ?? null)
@@ -303,7 +318,15 @@ function TextDetectionPage() {
       window.dispatchEvent(new Event('aiscern:scan'))
       window.dispatchEvent(new CustomEvent('aiscern:scan-saved'))
     } catch (err: unknown) {
-      setError(err instanceof Error ? toUserError(undefined, err.message) : toUserError())
+      // B-08 — translate the AbortSignal timeout into a readable message
+      // instead of a raw "signal timed out" DOMException string.
+      if (typeof DOMException !== 'undefined' && err instanceof DOMException && err.name === 'TimeoutError') {
+        setError(toUserError(undefined, 'The scan took too long and was cancelled. Please try again.'))
+      } else if (err instanceof Error) {
+        setError(toUserError(undefined, err.message))
+      } else {
+        setError(toUserError())
+      }
     } finally { setLoading(false) }
   }
 
