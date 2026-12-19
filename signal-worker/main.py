@@ -16,6 +16,7 @@ Routes:
 
 import asyncio
 import gc
+import hmac
 import json
 import os
 import signal
@@ -39,7 +40,7 @@ logging.basicConfig(
 )
 logger = logging.getLogger("aiscern.worker")
 
-# ── Helpers ───────────────────────────────────────────────────────────────────
+# ── Helpers ───────────────────────────────────────────────────────────────────────────────────────────────
 
 def _gpu_status() -> Dict[str, Any]:
     try:
@@ -58,7 +59,7 @@ def _gpu_status() -> Dict[str, Any]:
     return {"available": False, "name": None, "vram_gb": 0.0, "l5_ready": False}
 
 
-# ── Lifespan ──────────────────────────────────────────────────────────────────
+# ── Lifespan ──────────────────────────────────────────────────────────────────────────────────────────────────────
 
 MODEL_IDLE_TTL_SECONDS  = int(os.getenv("MODEL_IDLE_TTL_SECONDS", 300))   # 5 min
 MODEL_EVICTION_INTERVAL = int(os.getenv("MODEL_EVICTION_INTERVAL", 60))  # check every 1 min
@@ -140,7 +141,7 @@ async def lifespan(app: FastAPI):
     logger.info("Worker shutdown complete")
 
 
-# ── App ───────────────────────────────────────────────────────────────────────
+# ── App ───────────────────────────────────────────────────────────────────────────────────────────────────────
 
 app = FastAPI(
     title="Aiscern Detection Worker",
@@ -151,7 +152,7 @@ app = FastAPI(
     redoc_url=None,
 )
 
-# ── CORS ──────────────────────────────────────────────────────────────────────
+# ── CORS ──────────────────────────────────────────────────────────────────────────────────────────────────────────────
 _raw_origins = os.getenv("ALLOWED_ORIGINS", "https://aiscern.com")
 ALLOWED_ORIGINS = [o.strip() for o in _raw_origins.split(",") if o.strip()]
 
@@ -181,15 +182,15 @@ def _inc(key: str, by: float = 1) -> None:
     with _metrics_lock:
         _metrics[key] = _metrics.get(key, 0) + by
 
-# ── MIME allowlist (P3: reject invalid Content-Type before any processing) ────
+# ── MIME allowlist (P3: reject invalid Content-Type before any processing) ────────────────────────────
 ALLOWED_IMAGE_MIMES = {
     "image/jpeg", "image/png", "image/webp", "image/gif", "image/bmp",
 }
 
-# ── Memory pressure threshold ─────────────────────────────────────────────────
+# ── Memory pressure threshold ───────────────────────────────────────────────────────────────────────────────
 OOM_RSS_THRESHOLD_MB = int(os.getenv("OOM_RSS_THRESHOLD_MB", 850))
 
-# ── Worker self-recycling (v4.5.0) ────────────────────────────────────────────
+# ── Worker self-recycling (v4.5.0) ────────────────────────────────────────────────────────────
 # Root cause fixed here: RSS was observed climbing ~150-200MB per image request
 # even with idle-model eviction firing every time (the evicted model wasn't the
 # leak source — something per-request wasn't fully released between calls).
@@ -204,7 +205,7 @@ RECYCLE_RSS_THRESHOLD_MB = int(os.getenv("RECYCLE_RSS_THRESHOLD_MB", 3000))
 _worker_request_count = 0
 
 
-# ── Pydantic models ───────────────────────────────────────────────────────────
+# ── Pydantic models ───────────────────────────────────────────────────────────────────────────────────────
 
 class TargetRegion(BaseModel):
     x: float
@@ -245,7 +246,7 @@ class DiffusionRequest(BaseModel):
     imageUrl: str
 
 
-# ── Memory-pressure middleware (P3: OOM prevention) ───────────────────────────
+# ── Memory-pressure middleware (P3: OOM prevention) ───────────────────────────────────────────────────
 
 @app.middleware("http")
 async def memory_pressure_middleware(request: Request, call_next):
@@ -297,7 +298,7 @@ async def memory_pressure_middleware(request: Request, call_next):
     return response
 
 
-# ── Routes ────────────────────────────────────────────────────────────────────
+# ── Routes ────────────────────────────────────────────────────────────────────────────────────────────────────
 
 @app.get("/health")
 async def health() -> Dict[str, Any]:
@@ -841,7 +842,64 @@ async def analyze_batch(req: BatchImageRequest) -> Dict[str, Any]:
 
 
 
-# ── P5: Rate-limiting middleware ──────────────────────────────────────────────
+# ── B-04: API key authentication ──────────────────────────────────────────────────────────────────
+# The frontend has always sent X-API-Key (frontend/lib/inference/signal-worker.ts)
+# but this worker never validated it — an internet-reachable worker was an open
+# compute endpoint. Fail closed: without a configured key the worker serves
+# only the liveness/scrape endpoints below.
+
+API_KEY = os.getenv("SIGNAL_WORKER_API_KEY", "")
+
+# Liveness probe / scrape endpoints — no key required (the frontend's
+# /api/health pings PYTHON_WORKER_URL/health with no credentials, and platform
+# health checks must not fail on an auth error).
+_PUBLIC_PATHS = {"/health", "/metrics"}
+
+
+def _client_ip(request: Request) -> str:
+    """
+    B-04 — the old limiter keyed on the socket peer, which behind DigitalOcean's
+    load balancer is the proxy itself: one shared bucket for every client.
+    X-Forwarded-For entries BEFORE the last hop are client-spoofable, so trust
+    only the final entry appended by the trusted load balancer.
+    """
+    xff = request.headers.get("x-forwarded-for", "")
+    if xff:
+        parts = [p.strip() for p in xff.split(",") if p.strip()]
+        if parts:
+            return parts[-1]
+    return request.client.host if request.client else "unknown"
+
+
+def _api_key_error(request: Request):
+    """B-04 — returns a 401/503 response when auth fails, else None."""
+    if request.url.path in _PUBLIC_PATHS:
+        return None
+    if not API_KEY:
+        logger.error(
+            "SIGNAL_WORKER_API_KEY not configured — rejecting %s (fail-closed). "
+            "Set it in the DigitalOcean app spec to enable detection traffic.",
+            request.url.path,
+        )
+        return JSONResponse(
+            status_code=503,
+            content={
+                "error": "api_key_not_configured",
+                "detail": "SIGNAL_WORKER_API_KEY is not set on this worker",
+            },
+        )
+    supplied = request.headers.get("X-API-Key", "")
+    if not supplied or not hmac.compare_digest(supplied, API_KEY):
+        return JSONResponse(
+            status_code=401,
+            content={
+                "error": "invalid_api_key",
+                "detail": "Missing or invalid X-API-Key header",
+            },
+        )
+    return None
+
+
 # Simple in-memory sliding window per client IP.
 # Configurable via env:  RATE_LIMIT_REQUESTS (default 60), RATE_LIMIT_WINDOW_S (default 60).
 
@@ -856,14 +914,17 @@ _rate_lock = __import__("threading").Lock()
 @app.middleware("http")
 async def rate_limit_middleware(request: Request, call_next):
     """
-    P5: Sliding-window rate limiter.
-    Returns HTTP 429 if a client IP exceeds RATE_LIMIT_REQUESTS requests
-    within RATE_LIMIT_WINDOW_S seconds.
+    P5 + B-04: sliding-window rate limiter and API key gate.
+    Returns 429 if a client IP exceeds RATE_LIMIT_REQUESTS requests
+    within RATE_LIMIT_WINDOW_S seconds; 401/503 when the X-API-Key is
+    missing/wrong or not configured (B-04).
     Exempts /health and /metrics (scrape-safe).
     """
-    exempt_paths = {"/health", "/metrics"}
-    if request.url.path not in exempt_paths:
-        client_ip = request.client.host if request.client else "unknown"
+    auth_error = _api_key_error(request)
+    if auth_error is not None:
+        return auth_error
+    if request.url.path not in _PUBLIC_PATHS:
+        client_ip = _client_ip(request)
         now = time.time()
         with _rate_lock:
             if client_ip not in _rate_buckets:
@@ -889,16 +950,20 @@ async def rate_limit_middleware(request: Request, call_next):
     return await call_next(request)
 
 
-# ── P5: /admin/cache endpoints ────────────────────────────────────────────────
+# ── P5: /admin/cache endpoints ──────────────────────────────────────────────────────────────────
 
 ADMIN_API_KEY = os.getenv("ADMIN_API_KEY", "")  # Empty → open (DO App-level auth assumed)
 
 
 def _check_admin(request: Request) -> None:
-    """Validate the X-Admin-Key header if ADMIN_API_KEY is configured."""
+    """Validate the X-Admin-Key header if ADMIN_API_KEY is configured.
+
+    D-01: uses hmac.compare_digest (constant-time) — the old plain != leaked
+    key bytes through response timing on these internal endpoints.
+    """
     if ADMIN_API_KEY:
         key = request.headers.get("X-Admin-Key", "")
-        if key != ADMIN_API_KEY:
+        if not key or not hmac.compare_digest(key, ADMIN_API_KEY):
             raise HTTPException(status_code=403, detail="Invalid admin key")
 
 
@@ -943,7 +1008,7 @@ async def admin_cache_clear(request: Request) -> Dict[str, Any]:
     }
 
 
-# ── Entry ─────────────────────────────────────────────────────────────────────
+# ── Entry ───────────────────────────────────────────────────────────────────────────────────────────────────────
 
 if __name__ == "__main__":
     import uvicorn
