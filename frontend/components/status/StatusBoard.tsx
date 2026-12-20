@@ -193,7 +193,7 @@ export default function StatusBoard() {
                     <span className="text-xs text-silver-600 flex items-center gap-1">
                       <Clock className="w-3 h-3" /> {service.status === 'operational' ? 'probed live' : 'probe-based'}
                     </span>
-                    <span className={`text-xs font-semibold capitalize flex items-center gap-1 ${style.text}">
+                    <span className={`text-xs font-semibold capitalize flex items-center gap-1 ${style.text}`}>
                       {service.status === 'disabled' && <Ban className="w-3 h-3" aria-hidden="true" />}
                       {style.label}
                     </span>
