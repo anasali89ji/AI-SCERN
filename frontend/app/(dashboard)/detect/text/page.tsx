@@ -166,7 +166,7 @@ function ResultDetails({
             }, [])}
           </div>
           <div className="flex items-center gap-3 flex-wrap">
-            {['bg-accent/10 text-accent','< 40% AI'],['bg-yellow-900/20 text-silver-700','40–59%'],['bg-warning/20 text-warning','60–79%'],['bg-error/30 text-error','≥ 80%'].map(([cls, label]) => (
+            {[['bg-accent/10 text-accent','< 40% AI'],['bg-yellow-900/20 text-silver-700','40–59%'],['bg-warning/20 text-warning','60–79%'],['bg-error/30 text-error','≥ 80%']].map(([cls, label]) => (
               <span key={label} className={`text-xs px-2 py-0.5 rounded ${cls}`}>{label}</span>
             ))}
           </div>
