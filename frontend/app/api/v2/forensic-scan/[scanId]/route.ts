@@ -25,9 +25,12 @@ export async function GET(
 
   try {
     const sb = getSupabaseAdmin()
+    // C-02 — was select('*'): the public response leaked the internal R2
+    // object key alongside the image URL. Only the public-safe columns are
+    // selected now; r2_key stays server-side.
     const { data, error } = await sb
       .from('forensic_scans')
-      .select('*')
+      .select('id, created_at, image_url, status, layers, semantic_agents, provenance, final_verdict, existing_ensemble_result, processing_time_ms')
       .eq('id', scanId)
       .single()
 
@@ -43,7 +46,6 @@ export async function GET(
       id:                    data.id,
       createdAt:             data.created_at,
       imageUrl:              data.image_url,
-      r2Key:                 data.r2_key,
       status:                data.status,
       layers:                data.layers           ?? [],
       semanticAgents:        data.semantic_agents  ?? [],

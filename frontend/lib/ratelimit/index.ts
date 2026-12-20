@@ -11,7 +11,7 @@
 import { Ratelimit } from '@upstash/ratelimit'
 import { Redis }     from '@upstash/redis'
 
-// ── In-memory fallback ────────────────────────────────────────────────────────
+// ── In-memory fallback ────────────────────────────────────────────────────────────────────────────────
 const _localMap = new Map<string, { count: number; resetAt: number }>()
 
 function localCheckRateLimit(key: string, limit: number, windowMs: number): boolean {
@@ -23,7 +23,7 @@ function localCheckRateLimit(key: string, limit: number, windowMs: number): bool
   return true
 }
 
-// ── Redis client singleton ────────────────────────────────────────────────────
+// ── Redis client singleton ──────────────────────────────────────────────────────────────────────────────
 let _redis: Redis | null = null
 
 /** Exposed for probe-fingerprint.ts — shares the same Redis connection rather than opening a second one. */
@@ -36,8 +36,8 @@ export function getRedis(): Redis | null {
   catch { return null }
 }
 
-// ── Rate limiter config ───────────────────────────────────────────────────────
-type LimiterKey = 'text' | 'image' | 'audio' | 'video' | 'scraper' | 'upload' | 'batch' | 'anon_scan' | 'chat' | 'admin' | 'credit_purchase' | 'image-proxy'
+// ── Rate limiter config ───────────────────────────────────────────────────────────────────────────────
+type LimiterKey = 'text' | 'image' | 'audio' | 'video' | 'scraper' | 'upload' | 'batch' | 'anon_scan' | 'chat' | 'admin' | 'credit_purchase' | 'image-proxy' | 'review_vote'
 
 const LIMITS: Record<LimiterKey, { requests: number; window: `${number} ${'s' | 'm' | 'h'}` }> = {
   text:    { requests: 30, window: '1 m' },
@@ -52,6 +52,8 @@ const LIMITS: Record<LimiterKey, { requests: number; window: `${number} ${'s' | 
   credit_purchase: { requests: 10, window: '1 h' },
   'image-proxy':  { requests: 30, window: '1 m' },  // IMGPROXY-RL-1: unauthenticated relay guard
   admin:     { requests: 10, window: '1 m' },
+  // C-02 — review helpful-votes, 20/hour/IP (was: no limit at all)
+  review_vote: { requests: 20, window: '1 h' },
 }
 
 const _limiters = new Map<LimiterKey, Ratelimit>()
@@ -71,7 +73,7 @@ function getLimiter(key: LimiterKey): Ratelimit | null {
   return rl
 }
 
-// ── Public API ────────────────────────────────────────────────────────────────
+// ── Public API ────────────────────────────────────────────────────────────────────────────────────────
 export interface RateLimitResult {
   success:   boolean
   remaining: number
