@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { timingSafeEqual } from 'crypto'
 import { getSupabaseAdmin }          from '@/lib/supabase/admin'
 import { fireScanCompleted }         from '@/lib/inngest/send-scan-event'
 import { logModelPredictions }       from '@/lib/accuracy/log-predictions'
@@ -6,6 +7,23 @@ import { queryDetectionRAG }         from '@/lib/rag/detection-rag'
 import { getR2PublicUrl } from '@/lib/storage/r2'
 
 export const dynamic = 'force-dynamic'
+
+/**
+ * D-01 — constant-time comparison for the shared worker secret. The previous
+ * `auth !== expected` plain compare was a timing oracle on a route that is
+ * internet-reachable. Same pattern as lib/auth/require-admin-api.ts (this
+ * route runs on the Node runtime, so node:crypto is available here).
+ */
+function safeEqual(a: string, b: string): boolean {
+  const ba = Buffer.from(a, 'utf8')
+  const bb = Buffer.from(b, 'utf8')
+  if (ba.length !== bb.length) {
+    // Compare against itself to keep the timing profile flat, then fail.
+    timingSafeEqual(ba, ba)
+    return false
+  }
+  return timingSafeEqual(ba, bb)
+}
 
 /**
  * Callback target for the Cloudflare image-ensemble worker. Never called by
@@ -21,7 +39,8 @@ export const dynamic = 'force-dynamic'
 export async function POST(req: NextRequest) {
   const auth = req.headers.get('X-Worker-Secret')
   const expected = process.env.IMAGE_WORKER_SECRET
-  if (!expected || auth !== expected) {
+  // D-01 — constant-time compare; unset secret fails closed.
+  if (!expected || !auth || !safeEqual(auth, expected)) {
     return NextResponse.json({ success: false, error: 'Unauthorized' }, { status: 401 })
   }
 
