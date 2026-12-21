@@ -31,7 +31,11 @@ function applyCors(req: NextRequest, res: NextResponse): NextResponse {
   if (ALLOWED_ORIGINS.has(origin)) {
     res.headers.set('Access-Control-Allow-Origin',  origin)
     res.headers.set('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS')
-    res.headers.set('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Internal-Secret')
+    // D-01 — X-Internal-Secret is deliberately NOT listed: it authenticates
+    // server-to-server callers, which are not subject to CORS. Allowing it
+    // here taught browsers that any script on our own origins may attach the
+    // internal secret to cross-origin requests.
+    res.headers.set('Access-Control-Allow-Headers', 'Content-Type, Authorization')
     res.headers.set('Vary', 'Origin')
   } else {
     // Unknown origin — block CORS (do NOT send wildcard *)
@@ -53,7 +57,9 @@ function handlePreflight(req: NextRequest): NextResponse | null {
     headers: {
       'Access-Control-Allow-Origin':  origin,
       'Access-Control-Allow-Methods': 'GET, POST, PUT, DELETE, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Internal-Secret',
+      // D-01 — keep X-Internal-Secret out of browser-reachable preflights;
+      // see applyCors above.
+      'Access-Control-Allow-Headers': 'Content-Type, Authorization',
       'Access-Control-Max-Age':       '86400',
       'Vary': 'Origin',
     },
