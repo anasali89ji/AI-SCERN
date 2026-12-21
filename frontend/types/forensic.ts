@@ -69,7 +69,13 @@ export interface ForensicScanRecord {
   id: string
   createdAt: string
   imageUrl: string
-  r2Key: string
+  /**
+   * C-02 — optional since the public v2 route stopped selecting r2_key (the
+   * internal R2 object key must not leave the server). Server-side callers
+   * that need it read the DB column directly; the Inngest cascade event keeps
+   * its own required field (see ForensicCascadeEventData).
+   */
+  r2Key?: string
   status: 'pending' | 'processing' | 'completed' | 'failed'
   layers: LayerReport[]
   semanticAgents: SemanticAgentReport[]
