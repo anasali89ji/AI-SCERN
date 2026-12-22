@@ -21,9 +21,15 @@ function makeRequest(headers: Record<string, string> = {}): NextRequest {
 }
 
 /** Stub global fetch: ok-JSON for everything by default. */
-function stubFetch(impl?: (url: string) => Promise<Response>) {
-  const fallback = async (url: string) => new Response(JSON.stringify({ ok: true }), { status: 200 })
-  return vi.stubGlobal('fetch', impl ? (async (input: any) => impl(String(input))) : fallback)
+function stubFetch(impl?: (url: string, init?: RequestInit) => Promise<Response>) {
+  const fallback = async () => new Response(JSON.stringify({ ok: true }), { status: 200 })
+  return vi.stubGlobal('fetch', impl ? (async (input: any, init?: RequestInit) => impl(String(input), init)) : fallback)
+}
+
+/** C-01 — env the DB probe needs to actually run (vs. short-circuit degraded). */
+function setDbEnv() {
+  process.env.NEXT_PUBLIC_SUPABASE_URL = 'https://db.example.com'
+  process.env.SUPABASE_SERVICE_ROLE_KEY = 'svc-role-key'
 }
 
 async function getRoute() {
@@ -38,6 +44,7 @@ describe('GET /api/health (C-01)', () => {
     delete process.env.VERCEL_GIT_COMMIT_SHA
     delete process.env.INTERNAL_API_SECRET
     delete process.env.NEXT_PUBLIC_SUPABASE_URL
+    delete process.env.SUPABASE_SERVICE_ROLE_KEY
     delete process.env.GEMINI_API_KEY
     delete process.env.NVIDIA_API_KEY
     delete process.env.HUGGINGFACE_API_TOKEN
@@ -50,6 +57,7 @@ describe('GET /api/health (C-01)', () => {
   })
 
   it('returns 200 ok when the DB probe succeeds and workers are unconfigured', async () => {
+    setDbEnv()
     stubFetch()
     const GET = await getRoute()
     const res = await GET(makeRequest())
@@ -62,6 +70,7 @@ describe('GET /api/health (C-01)', () => {
   })
 
   it('returns 503 degraded when the DB probe fails', async () => {
+    setDbEnv()
     stubFetch(async () => new Response('boom', { status: 500 }))
     const GET = await getRoute()
     const res = await GET(makeRequest())
@@ -72,11 +81,49 @@ describe('GET /api/health (C-01)', () => {
   })
 
   it('returns 503 degraded when the DB probe times out / throws', async () => {
+    setDbEnv()
     stubFetch(async () => { throw new Error('network down') })
     const GET = await getRoute()
     const res = await GET(makeRequest())
     expect(res.status).toBe(503)
     expect((await res.json()).db).toBe('timeout')
+  })
+
+  it('reports degraded when required Supabase env is missing (no silent ok)', async () => {
+    // NEXT_PUBLIC_SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY both deleted in
+    // beforeEach — the probe must short-circuit to degraded, never ok.
+    stubFetch()
+    const GET = await getRoute()
+    const res = await GET(makeRequest())
+    expect(res.status).toBe(503)
+    const body = await res.json()
+    expect(body.status).toBe('degraded')
+    expect(body.db).toBe('degraded')
+  })
+
+  it('probes the DB read-only: HEAD against a table, never the write RPC', async () => {
+    // C-01 regression: the old probe POSTed check_and_increment_rate_limit
+    // with the anon key — a write on every poll that also failed in
+    // production (anon has no EXECUTE on that internal RPC).
+    setDbEnv()
+    const calls: { url: string; init?: RequestInit }[] = []
+    stubFetch(async (url, init) => {
+      calls.push({ url, init })
+      return new Response(null, { status: 200 })
+    })
+    const GET = await getRoute()
+    const res = await GET(makeRequest())
+    expect(res.status).toBe(200)
+    const dbCall = calls.find(c => c.url.includes('/rest/v1/'))
+    expect(dbCall).toBeDefined()
+    expect(dbCall!.url).not.toContain('/rpc/')
+    expect(dbCall!.url).toContain('rate_limits')
+    expect(dbCall!.init?.method).toBe('HEAD')
+    expect(dbCall!.init?.body).toBeUndefined()
+    // authenticates with the service key, not the anon key
+    const headers = dbCall!.init?.headers as Record<string, string>
+    expect(headers.apikey).toBe('svc-role-key')
+    expect(headers.Authorization).toBe('Bearer svc-role-key')
   })
 
   it('returns 503 when the signal worker is configured but offline', async () => {
@@ -105,6 +152,7 @@ describe('GET /api/health (C-01)', () => {
   })
 
   it('stays 200 when the GPU Space exposes both expected api names', async () => {
+    setDbEnv()
     process.env.HF_GPU_WORKER_URL = 'https://demo.example.com'
     stubFetch(async (url) => {
       if (url.endsWith('/config')) {

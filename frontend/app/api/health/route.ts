@@ -34,28 +34,43 @@ export async function GET(req: NextRequest) {
   const platform = process.env.DEPLOYMENT_PLATFORM || 'unknown'
   const region   = process.env.VERCEL_REGION || process.env.CF_PAGES_BRANCH || 'unknown'
 
-  // Quick DB check (timeout after 2s)
+  // C-01 — read-only DB probe. The previous probe POSTed the
+  // check_and_increment_rate_limit RPC with the anon key, which (a) WROTE a
+  // rate_limits row on every poll and (b) failed permanently in production
+  // because the anon key has no EXECUTE grant on that internal RPC —
+  // reporting db:'degraded' (HTTP 503) while the database itself was healthy,
+  // since every real data path uses the service role. The probe now issues a
+  // read-only HEAD against a real table via PostgREST using the service key
+  // (available in the edge runtime — middleware.ts runs the maintenance
+  // check with the same key). A 200 means: PostgREST up AND the database
+  // answering queries. No writes, no RPC privileges needed. Missing required
+  // env (see lib/env-validator.ts) is reported as degraded, not silently ok.
   let dbStatus = 'unknown'
-  try {
-    const controller = new AbortController()
-    const timeout = setTimeout(() => controller.abort(), 2000)
+  const dbUrl = process.env.NEXT_PUBLIC_SUPABASE_URL
+  const dbKey = process.env.SUPABASE_SERVICE_ROLE_KEY
+  if (!dbUrl || !dbKey) {
+    dbStatus = 'degraded'
+  } else {
+    try {
+      const controller = new AbortController()
+      const timeout = setTimeout(() => controller.abort(), 2000)
 
-    const res = await fetch(
-      `${process.env.NEXT_PUBLIC_SUPABASE_URL}/rest/v1/rpc/check_and_increment_rate_limit`,
-      {
-        method: 'POST',
-        headers: {
-          'apikey': process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({ p_ip: 'health-check', p_max: 1000, p_window_minutes: 1 }),
-        signal: controller.signal,
-      }
-    )
-    clearTimeout(timeout)
-    dbStatus = res.ok ? 'ok' : 'degraded'
-  } catch {
-    dbStatus = 'timeout'
+      const res = await fetch(
+        `${dbUrl}/rest/v1/rate_limits?select=ip&limit=1`,
+        {
+          method: 'HEAD',
+          headers: {
+            'apikey': dbKey,
+            'Authorization': `Bearer ${dbKey}`,
+          },
+          signal: controller.signal,
+        }
+      )
+      clearTimeout(timeout)
+      dbStatus = res.ok ? 'ok' : 'degraded'
+    } catch {
+      dbStatus = 'timeout'
+    }
   }
 
   // C.2.1 — signal-worker (Python CV) health check (carries 25% image-detection weight)
