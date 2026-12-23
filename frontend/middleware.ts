@@ -67,6 +67,13 @@ function handlePreflight(req: NextRequest): NextResponse | null {
 }
 
 // ── Admin role helpers ────────────────────────────────────────────────────────
+// C-09 — this WIDE set is deliberately kept: /admin is a multi-role staff
+// dashboard (ANALYST/MARKETING/SUPPORT/... each have their own pages, gated
+// per-page by RoleGuard). It is only the coarse outer gate for /admin(.*) and
+// /api/admin(.*) paths. Sensitive /api/admin routes re-verify with a
+// hierarchical minimum role inside verifyAdmin('<ROLE>') — see
+// lib/auth/verify-admin.ts — so a low-privilege staff role cannot reach
+// another section's data by calling its API directly.
 const ADMIN_ROLES = new Set([
   'ADMIN', 'OWNER', 'EXECUTIVE', 'MANAGER',
   'ANALYST', 'MARKETING', 'SUPPORT',
