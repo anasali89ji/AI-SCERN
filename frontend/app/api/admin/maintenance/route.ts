@@ -22,7 +22,7 @@ import { getSupabaseAdmin } from '@/lib/supabase/admin'
 export const dynamic = 'force-dynamic'
 
 export async function GET() {
-  const admin = await verifyAdmin()
+  const admin = await verifyAdmin('MANAGER')
   if (isAdminError(admin)) return admin
 
   const db = getSupabaseAdmin()
@@ -52,7 +52,7 @@ export async function GET() {
 }
 
 export async function POST(req: NextRequest) {
-  const admin = await verifyAdmin()
+  const admin = await verifyAdmin('MANAGER')
   if (isAdminError(admin)) return admin
 
   let body: { enabled?: boolean; message?: string; duration?: string; allowed_ips?: string[] }

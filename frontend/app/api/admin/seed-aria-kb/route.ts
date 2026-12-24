@@ -50,7 +50,7 @@ async function embedText(text: string): Promise<number[] | null> {
 }
 
 export async function POST() {
-  const admin = await verifyAdmin()
+  const admin = await verifyAdmin('OWNER')
   if (isAdminError(admin)) return admin
 
   if (!HF_TOKEN) {

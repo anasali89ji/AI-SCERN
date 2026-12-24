@@ -6,7 +6,7 @@ import { inngest } from '@/lib/inngest/client'
 export const dynamic = 'force-dynamic'
 
 export async function GET(req: NextRequest) {
-  const admin = await verifyAdmin()
+  const admin = await verifyAdmin('SUPPORT')
   if (isAdminError(admin)) return admin
 
   try {
@@ -45,7 +45,7 @@ export async function GET(req: NextRequest) {
 }
 
 export async function PATCH(req: NextRequest) {
-  const admin = await verifyAdmin()
+  const admin = await verifyAdmin('SUPPORT')
   if (isAdminError(admin)) return admin
 
   try {

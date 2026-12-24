@@ -5,7 +5,7 @@ import { verifyAdmin, isAdminError } from '@/lib/auth/verify-admin'
 export const dynamic = 'force-dynamic'
 
 export async function GET() {
-  const admin = await verifyAdmin()
+  const admin = await verifyAdmin('MANAGER')
   if (isAdminError(admin)) return admin
 
   try {

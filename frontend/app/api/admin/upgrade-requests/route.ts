@@ -12,7 +12,7 @@ export const dynamic = 'force-dynamic'
 
 // ── GET: list requests ────────────────────────────────────────────────────────
 export async function GET(req: NextRequest) {
-  const admin = await verifyAdmin()
+  const admin = await verifyAdmin('SUPPORT')
   if (isAdminError(admin)) return admin
 
   try {
@@ -46,7 +46,7 @@ export async function GET(req: NextRequest) {
 
 // ── PATCH: approve or reject ──────────────────────────────────────────────────
 export async function PATCH(req: NextRequest) {
-  const admin = await verifyAdmin()
+  const admin = await verifyAdmin('SUPPORT')
   if (isAdminError(admin)) return admin
 
   try {

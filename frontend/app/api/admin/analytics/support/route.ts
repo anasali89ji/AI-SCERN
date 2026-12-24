@@ -5,7 +5,7 @@ import { getSupabaseAdmin } from '@/lib/supabase/admin'
 export const dynamic = 'force-dynamic'
 
 export async function GET(_req: NextRequest) {
-  const _admin = await verifyAdmin()
+  const _admin = await verifyAdmin('SUPPORT')
   if (isAdminError(_admin)) return _admin
   try {
 
